@@ -4,9 +4,7 @@
 record count matches what is actually downloaded.
 """
 
-import io
 import re
-from csv import DictWriter
 from datetime import date, datetime
 from typing import List, Optional
 
@@ -23,6 +21,8 @@ from mflsoildata_orm.models import (
     Measurement,
     Project,
     Sample,
+    SampleAttribute,
+    SampleAttributeValue,
     SampleType,
     SamplingEvent,
     Site,
@@ -32,47 +32,57 @@ from mflsoildata_orm.models import (
 from dependencies.auth import CurrentUser, get_current_user, get_optional_user, require_admin
 from dependencies.access import accessible_project_ids, narrow, project_ids_by_institution
 from schemas.download import DownloadEstimate, DownloadFacets, RecentDownload
+from services import etl
 
 router = APIRouter(prefix="/download", tags=["Download"])
 
-EXPORT_FIELDS = [
-    "project_code",
-    "project_name",
-    "site_code",
-    "country",
-    "admin_1",
-    "latitude",
-    "longitude",
-    "location_precision",
-    "event_date",
-    "sample_code",
-    "sample_type",
-    "variable_code",
-    "variable_name",
-    "matrix",
-    "value",
-    "unit",
-    "qualifier",
-    "laboratory",
-]
+# A download has the layout of the upload template: one row per sample, a column per variable
+# (Excel: names in row 1, technical ids in a hidden row 2; CSV: ids, then the names as a comment),
+# so a downloaded file can be uploaded again as it is. After the identification columns come the
+# sample attributes and then the variables, grouped by matrix like the template does.
+# Columns that many datasets do not have are left out when nothing fills them in.
+INFO_LABELS = {
+    "en": {
+        "exported": "Exported",
+        "rows": "Rows (samples)",
+        "measurements": "Measurements",
+        "source": "Source",
+        "dropped": "Repeated measurements not shown (one value per sample and variable)",
+        "filter": "Filter",
+        "institution": "Institution",
+        "country": "Country",
+        "matrix": "Matrix",
+        "date_from": "Date from",
+        "date_to": "Date to",
+    },
+    "es": {
+        "exported": "Exportado",
+        "rows": "Filas (muestras)",
+        "measurements": "Mediciones",
+        "source": "Fuente",
+        "dropped": "Mediciones repetidas no mostradas (un valor por muestra y variable)",
+        "filter": "Filtro",
+        "institution": "Institución",
+        "country": "País",
+        "matrix": "Matriz",
+        "date_from": "Fecha desde",
+        "date_to": "Fecha hasta",
+    },
+}
 
-# Columns that many datasets simply do not have. When nothing in the file fills one in,
-# it is left out rather than shipped as an empty column that looks like a defect.
-# ``location_precision`` is empty for a site with coordinates; it says ADMIN_2 / ADMIN_1 when the
-# latitude and longitude are the centre of its municipality / department, not a measured point.
-OPTIONAL_FIELDS = {"country", "admin_1", "location_precision", "event_date", "qualifier", "laboratory"}
 
-
-def _export_fields(records) -> List[str]:
+def _structural_ids(records) -> List[str]:
+    """Identification columns of the file, in the template's order. The required ones are always
+    there; the others only when some sample has a value for them."""
     return [
-        field
-        for field in EXPORT_FIELDS
-        if field not in OPTIONAL_FIELDS or any(rec.get(field) not in (None, "") for rec in records)
+        c.id
+        for c in etl.STRUCTURAL_COLUMNS
+        if c.required or any(rec.get(c.id) not in (None, "") for rec in records)
     ]
 
 
 def _export_filename(records, matrix: Optional[str], ext: str) -> str:
-    """``mfl_<project>_<matrix>_<date>.<ext>`` so different downloads do not overwrite each other."""
+    """``soilhealthdatahub_<project>_<matrix>_<date>.<ext>`` so different downloads do not overwrite each other."""
     codes = sorted({rec["project_code"] for rec in records if rec.get("project_code")})
     if len(codes) == 1:
         scope = codes[0]
@@ -80,9 +90,138 @@ def _export_filename(records, matrix: Optional[str], ext: str) -> str:
         scope = f"{len(codes)}-projects"
     else:
         scope = "no-data"
-    parts = ["mfl", scope, matrix, datetime.utcnow().strftime("%Y%m%d")]
+    parts = ["soilhealthdatahub", scope, matrix, datetime.utcnow().strftime("%Y%m%d")]
     name = "_".join(re.sub(r"[^A-Za-z0-9-]+", "-", str(p)).strip("-") for p in parts if p)
     return f"{name}.{ext}"
+
+
+def _cell(value_numeric, value_text, value_boolean, value_date, qualifier):
+    """What goes in a cell of the file. A result with a qualifier is written the way the upload
+    accepts it ("<0.5", "<LOQ", "ND"), so nothing is lost on the way back in."""
+    if value_numeric is not None:
+        if qualifier:
+            return f"{qualifier}{format(value_numeric.normalize(), 'f')}"
+        return float(value_numeric)
+    if value_text is not None:
+        return value_text
+    if value_boolean is not None:
+        return value_boolean
+    if value_date is not None:
+        return value_date.isoformat()
+    return qualifier or None
+
+
+def _variable_order(var_meta: dict) -> List[int]:
+    """Variables grouped by matrix (the template's order), by name inside each group."""
+    rank = {m: i for i, m in enumerate(etl.MATRIX_ORDER)}
+
+    def key(item):
+        _vid, (matrix, name) = item
+        group = rank.get(matrix, len(rank) if matrix else len(rank) + 1)
+        return (group, matrix or "", (name or "").casefold())
+
+    return [vid for vid, _ in sorted(var_meta.items(), key=key)]
+
+
+def _pivot(rows, attributes):
+    """Measurements (one per row) -> one record per sample.
+
+    Returns (samples, var_meta, attr_names, dropped): ``samples`` keeps the order of ``rows`` and
+    each record carries the identification columns plus ``_cells`` (``var:<id>`` / ``attr:<code>``
+    -> cell). A sample that has the same variable more than once (e.g. from two lab batches)
+    shows the first value; ``dropped`` counts the rest.
+    """
+    samples: dict = {}
+    var_meta: dict = {}
+    dropped = 0
+    for row in rows:
+        rec = samples.get(row.sample_id)
+        if rec is None:
+            # A site placed at the centre of its municipality/department has no coordinates of
+            # its own: leave them empty (its admin names say where it is), as an upload would.
+            exact = row.location_precision in (None, "EXACT")
+            rec = {
+                "project_code": row.project_code,
+                "project_name": row.project_name,
+                "site_code": row.site_code,
+                "latitude": float(row.latitude) if exact and row.latitude is not None else None,
+                "longitude": float(row.longitude) if exact and row.longitude is not None else None,
+                "event_date": row.event_date.isoformat() if row.event_date else None,
+                "sample_code": row.sample_code,
+                "sample_type_code": row.sample_type_code,
+                "project_country": row.project_country,
+                "project_donor": row.project_donor,
+                "site_country": row.country,
+                "admin_1": row.admin_1,
+                "admin_2": row.admin_2,
+                "admin_3": row.admin_3,
+                "altitude_m": float(row.altitude_m) if row.altitude_m is not None else None,
+                "event_activity": row.event_activity,
+                "event_type": row.event_type,
+                "_cells": {},
+            }
+            samples[row.sample_id] = rec
+        column = f"var:{row.variable_id}"
+        if column in rec["_cells"]:
+            dropped += 1
+            continue
+        rec["_cells"][column] = _cell(
+            row.value_numeric, row.value_text, row.value_boolean, row.value_date, row.qualifier
+        )
+        var_meta.setdefault(row.variable_id, (row.matrix, row.variable_name))
+
+    attr_names: dict = {}
+    for sample_id, code, name, v_num, v_text, v_bool, v_date in attributes:
+        rec = samples.get(sample_id)
+        column = f"attr:{code}"
+        if rec is None or column in rec["_cells"]:
+            continue
+        cell = _cell(v_num, v_text, v_bool, v_date, None)
+        if cell is None:
+            continue
+        rec["_cells"][column] = cell
+        attr_names.setdefault(code, name)
+    return samples, var_meta, attr_names, dropped
+
+
+def _attribute_rows(db, sample_ids, chunk: int = 5000):
+    """Sample attribute values of the given samples (the one that is not tied to a date first)."""
+    ids = list(sample_ids)
+    for start in range(0, len(ids), chunk):
+        query = (
+            db.query(
+                SampleAttributeValue.sample_id,
+                SampleAttribute.sample_attribute_code,
+                SampleAttribute.name,
+                SampleAttributeValue.value_numeric,
+                SampleAttributeValue.value_text,
+                SampleAttributeValue.value_boolean,
+                SampleAttributeValue.value_date,
+            )
+            .join(SampleAttribute, SampleAttributeValue.sample_attribute_id == SampleAttribute.id)
+            .filter(SampleAttributeValue.sample_id.in_(ids[start : start + chunk]))
+            .order_by(SampleAttributeValue.effective_date.is_(None).desc(), SampleAttributeValue.id.desc())
+        )
+        yield from query.all()
+
+
+def _info_rows(lang: str, samples: int, measurements: int, dropped: int, applied: Optional[dict]) -> List[tuple]:
+    labels = INFO_LABELS.get(lang, INFO_LABELS["en"])
+    rows = [
+        (labels["exported"], datetime.utcnow().isoformat(timespec="seconds")),
+        (labels["rows"], str(samples)),
+        (labels["measurements"], str(measurements)),
+        (labels["source"], "Soil Health Data Hub"),
+    ]
+    if dropped:
+        rows.append((labels["dropped"], str(dropped)))
+    # Filters that narrowed the download but have no column of their own (institution)
+    # or that explain an empty one (dates), so the file says what it is a slice of.
+    for key in ("institution", "country", "matrix", "date_from", "date_to"):
+        value = (applied or {}).get(key)
+        if value:
+            rows.append((f"{labels['filter']} · {labels[key]}", str(value)))
+    return rows
 
 
 def _filtered_query(
@@ -102,19 +241,26 @@ def _filtered_query(
         db.query(
             Project.code.label("project_code"),
             Project.name.label("project_name"),
+            Project.country.label("project_country"),
+            Project.donor.label("project_donor"),
             Project.id.label("project_id"),
             Variable.id.label("variable_id"),
             Site.id.label("site_id"),
             Site.site_code.label("site_code"),
             Site.country.label("country"),
             Site.admin_1.label("admin_1"),
+            Site.admin_2.label("admin_2"),
+            Site.admin_3.label("admin_3"),
+            Site.altitude_m.label("altitude_m"),
             func.ST_Y(Site.geom).label("latitude"),
             func.ST_X(Site.geom).label("longitude"),
             Site.location_precision.label("location_precision"),
             SamplingEvent.event_date.label("event_date"),
+            SamplingEvent.activity.label("event_activity"),
+            SamplingEvent.event_type.label("event_type"),
             Sample.id.label("sample_id"),
             Sample.sample_code.label("sample_code"),
-            SampleType.name.label("sample_type"),
+            SampleType.sample_type_code.label("sample_type_code"),
             Variable.variable_code.label("variable_code"),
             Variable.name.label("variable_name"),
             Variable.matrix.label("matrix"),
@@ -157,18 +303,6 @@ def _filtered_query(
         query = query.filter(SamplingEvent.event_date <= date_to)
 
     return query
-
-
-def _row_value(row):
-    if row.value_numeric is not None:
-        return row.value_numeric
-    if row.value_text is not None:
-        return row.value_text
-    if row.value_boolean is not None:
-        return row.value_boolean
-    if row.value_date is not None:
-        return row.value_date.isoformat()
-    return None
 
 
 @router.get("/estimate", response_model=DownloadEstimate)
@@ -292,13 +426,16 @@ async def export(
     country: Optional[str] = Query(None),
     format: str = Query("xlsx"),
     include_metadata: bool = Query(False),
+    lang: str = Query(etl.LANG_DEFAULT, description="Column-name language: 'en' (default) or 'es'."),
     user: Optional[CurrentUser] = Depends(get_optional_user),
     institution: Optional[str] = Query(None, description="Institution that owns the data (dataset data_source)"),
 ):
-    """Export the filtered measurements as a binary xlsx/csv download."""
+    """Export the filtered data as an xlsx/csv file in the layout of the upload template
+    (one row per sample, one column per variable)."""
     fmt = format.lower()
     if fmt not in {"xlsx", "csv"}:
         raise HTTPException(status_code=400, detail="format must be 'xlsx' or 'csv'")
+    lang = lang if lang in INFO_LABELS else etl.LANG_DEFAULT
 
     db = SessionLocal()
     try:
@@ -308,32 +445,25 @@ async def export(
         allowed = narrow(allowed, project_ids_by_institution(db, institution))
         if allowed is not None:
             query = query.filter(Project.id.in_(allowed))
-        rows = query.order_by(Project.code, Site.site_code, Sample.sample_code).all()
+        rows = query.order_by(
+            Project.code, Site.site_code, SamplingEvent.event_date, Sample.sample_code, Measurement.id
+        ).all()
 
-        records = []
-        for row in rows:
-            records.append(
-                {
-                    "project_code": row.project_code,
-                    "project_name": row.project_name,
-                    "site_code": row.site_code,
-                    "country": row.country or "",
-                    "admin_1": row.admin_1 or "",
-                    "latitude": float(row.latitude) if row.latitude is not None else "",
-                    "longitude": float(row.longitude) if row.longitude is not None else "",
-                    "location_precision": "" if row.location_precision in (None, "EXACT") else row.location_precision,
-                    "event_date": row.event_date.isoformat() if row.event_date else "",
-                    "sample_code": row.sample_code,
-                    "sample_type": row.sample_type,
-                    "variable_code": row.variable_code,
-                    "variable_name": row.variable_name,
-                    "matrix": row.matrix,
-                    "value": _row_value(row),
-                    "unit": row.measurement_unit_symbol or row.default_unit_symbol or "",
-                    "qualifier": row.qualifier or "",
-                    "laboratory": row.laboratory or "",
-                }
-            )
+        samples, var_meta, attr_names, dropped = _pivot(rows, _attribute_rows(db, {r.sample_id for r in rows}))
+        records = list(samples.values())
+
+        ordered_ids = (
+            _structural_ids(records)
+            + [f"attr:{code}" for code in sorted(attr_names, key=lambda c: attr_names[c].casefold())]
+            + [f"var:{vid}" for vid in _variable_order(var_meta)]
+        )
+        resolved, _ = etl.resolve_columns(db, ordered_ids, lang)
+        by_id = {spec.id: spec for spec in resolved}
+        specs = [by_id[cid] for cid in ordered_ids if cid in by_id]
+        table = [
+            [rec.get(spec.id) if spec.kind == "structural" else rec["_cells"].get(spec.id) for spec in specs]
+            for rec in records
+        ]
 
         applied = {
             "institution": institution,
@@ -342,10 +472,8 @@ async def export(
             "date_from": date_from.isoformat() if date_from else None,
             "date_to": date_to.isoformat() if date_to else None,
         }
-        if fmt == "csv":
-            content, media_type, ext = _export_csv(records, include_metadata, applied)
-        else:
-            content, media_type, ext = _export_xlsx(records, include_metadata, applied)
+        info = _info_rows(lang, len(records), len(rows), dropped, applied) if include_metadata else None
+        content, media_type = etl.build_data_file(specs, table, fmt, lang, info)
 
         _log_download(
             db,
@@ -361,10 +489,10 @@ async def export(
                 "include_metadata": include_metadata,
             },
             fmt,
-            len(records),
+            len(rows),
         )
 
-        filename = _export_filename(records, matrix, ext)
+        filename = _export_filename(records, matrix, fmt)
         return Response(
             content=content,
             media_type=media_type,
@@ -376,65 +504,6 @@ async def export(
         raise HTTPException(status_code=500, detail=str(exc))
     finally:
         db.close()
-
-
-def _metadata_rows(record_count: int, applied: Optional[dict] = None) -> List[List[str]]:
-    rows = [
-        ["Exportado", datetime.utcnow().isoformat()],
-        ["Registros", str(record_count)],
-        ["Fuente", "MFL Soil Data API"],
-    ]
-    # Filters that narrowed the download but have no column of their own (institution)
-    # or that explain an empty one (dates), so the file says what it is a slice of.
-    labels = {
-        "institution": "Institución",
-        "country": "País",
-        "matrix": "Matriz",
-        "date_from": "Fecha desde",
-        "date_to": "Fecha hasta",
-    }
-    for key, label in labels.items():
-        value = (applied or {}).get(key)
-        if value:
-            rows.append([f"Filtro · {label}", str(value)])
-    return rows
-
-
-def _export_csv(records, include_metadata, applied=None):
-    buffer = io.StringIO()
-    if include_metadata:
-        for key, value in _metadata_rows(len(records), applied):
-            buffer.write(f"# {key}: {value}\n")
-    writer = DictWriter(buffer, fieldnames=_export_fields(records), extrasaction="ignore")
-    writer.writeheader()
-    for rec in records:
-        writer.writerow(rec)
-    return buffer.getvalue().encode("utf-8-sig"), "text/csv", "csv"
-
-
-def _export_xlsx(records, include_metadata, applied=None):
-    from openpyxl import Workbook
-
-    fields = _export_fields(records)
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "Datos"
-    ws.append(fields)
-    for rec in records:
-        ws.append([rec.get(field, "") for field in fields])
-
-    if include_metadata:
-        meta = wb.create_sheet("Metadatos")
-        for key, value in _metadata_rows(len(records), applied):
-            meta.append([key, value])
-
-    buffer = io.BytesIO()
-    wb.save(buffer)
-    return (
-        buffer.getvalue(),
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        "xlsx",
-    )
 
 
 @router.get("/audit", response_model=List[RecentDownload])

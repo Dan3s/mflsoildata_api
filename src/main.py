@@ -32,7 +32,7 @@ from routes.feedback import router as feedback_router
 
 # Create FastAPI app
 DESCRIPTION = """\
-REST API for soil and greenhouse-gas data across CGIAR projects.
+REST API for soil health data across CGIAR projects.
 
 **Data model.** A *project* (dataset) holds *sites*; each site has *sampling events*;
 each event has *samples*; each sample has *measurements* of catalogue *variables*.
@@ -64,7 +64,7 @@ def _operation_id(route: APIRoute) -> str:
 
 
 app = FastAPI(
-    title="CGIAR Soil - GHG Datahub API",
+    title="Soil Health Data Hub API",
     description=DESCRIPTION,
     version="0.0.1",
     docs_url="/docs",
