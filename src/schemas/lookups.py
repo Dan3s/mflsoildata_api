@@ -11,6 +11,8 @@ from pydantic import BaseModel, ConfigDict
 class LookupItem(BaseModel):
     id: int
     label: str
+    # Only set by the lists whose items belong to a sample matrix (variables), so a picker can group them.
+    matrix: Optional[str] = None
 
 
 class MatrixItem(BaseModel):

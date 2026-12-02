@@ -449,11 +449,11 @@ async def import_upload(payload: ImportRequest = Body(...), user: CurrentUser = 
         if user.email:
             send_email(
                 user.email,
-                "Tu dataset está en revisión — Alliance Soil-GHG Database",
+                "Tu dataset está en revisión — Soil Health Data Hub",
                 f"Hola{(' ' + user.username) if user.username else ''},\n\n"
                 f"Gracias por subir datos a {label}. Tu dataset fue recibido y está siendo "
                 f"revisado por el equipo. Te avisaremos cuando sea aprobado o rechazado.\n\n"
-                f"— Alliance Soil-GHG Database",
+                f"— Soil Health Data Hub",
             )
 
         # Notify reviewers (database_editor/admin) so a new submission doesn't sit
@@ -472,7 +472,7 @@ async def import_upload(payload: ImportRequest = Body(...), user: CurrentUser = 
                     f"Nuevo dataset pendiente de revisión — {label}",
                     f"Se recibió un nuevo dataset «{label}»{extension_note} ({user.email or user.username}) "
                     f"que requiere revisión.{review_link}\n\n"
-                    f"— Alliance Soil-GHG Database",
+                    f"— Soil Health Data Hub",
                 )
 
         return ImportResponse(

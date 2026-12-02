@@ -145,7 +145,7 @@ def send_feedback(
     if _too_many(caller, anonymous=not (user and user.sub)):
         raise HTTPException(status_code=429, detail="Too many messages — please try again later.")
 
-    subject = f"[GHG DataHub feedback] {TYPE_LABELS[payload.type]}: {payload.message[:60]}"
+    subject = f"[Soil Health Data Hub feedback] {TYPE_LABELS[payload.type]}: {payload.message[:60]}"
     subject = " ".join(subject.split())
     body = _body(payload, request.headers.get("user-agent"), user)
 
