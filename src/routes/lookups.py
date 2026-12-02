@@ -218,6 +218,7 @@ async def get_variable_options(
             LookupItem(
                 id=variable.id,
                 label=f"{variable.name} — {variable.matrix}" if variable.matrix else variable.name,
+                matrix=variable.matrix,
             )
             for variable in variables
         ]

@@ -83,7 +83,9 @@ TEMPLATE_SHEET_NAMES = {"Template", "Plantilla"}
 NEW_VARIABLES_SHEET = {"en": "New variables", "es": "Variables nuevas"}
 NEW_VARIABLE_SHEET_NAMES = set(NEW_VARIABLES_SHEET.values())
 LISTS_SHEET = "Lists"
-NON_DATA_SHEET_NAMES = META_SHEET_NAMES | NEW_VARIABLE_SHEET_NAMES | {LISTS_SHEET, "Listas"}
+# Sheet of a downloaded file that says what the export is (date, filters). Never parsed as data.
+EXPORT_INFO_SHEET = {"en": "Export info", "es": "Info de exportación"}
+NON_DATA_SHEET_NAMES = META_SHEET_NAMES | NEW_VARIABLE_SHEET_NAMES | {LISTS_SHEET, "Listas"} | set(EXPORT_INFO_SHEET.values())
 
 VALID_VALUE_TYPES = {item.value for item in ValueType}
 VALID_MATRICES = {item.value for item in Matrix}
@@ -1546,6 +1548,30 @@ def _example_for(spec: ColumnSpec) -> str:
     return ""
 
 
+def _add_glossary_sheet(wb: Workbook, specs: List[ColumnSpec], lang: str) -> None:
+    """The reference sheet that explains every column (never parsed as data)."""
+    value_type_labels = VALUE_TYPE_LABELS.get(lang, VALUE_TYPE_LABELS[LANG_DEFAULT])
+    yes, no = YES_NO.get(lang, YES_NO[LANG_DEFAULT])
+    glos = wb.create_sheet(META_SHEET)
+    glos.append(GLOSSARY_HEADERS.get(lang, GLOSSARY_HEADERS[LANG_DEFAULT]))
+    for cell in glos[1]:
+        cell.font = Font(bold=True)
+    for s in specs:
+        glos.append([
+            s.label,
+            s.id,
+            s.db_target or "",
+            value_type_labels.get(s.value_type, s.value_type),
+            yes if s.required else no,
+            s.unit or "",
+            s.description or "",
+            _example_for(s),
+        ])
+    for i, w in enumerate([34, 24, 26, 10, 12, 10, 60, 16], start=1):
+        glos.column_dimensions[get_column_letter(i)].width = w
+    glos.freeze_panes = "A2"
+
+
 def _build_template_xlsx(
     specs: List[ColumnSpec],
     include_examples: bool,
@@ -1568,26 +1594,7 @@ def _build_template_xlsx(
 
     # Human-readable glossary sheet (excluded from parsing by name), so whoever
     # fills the template has the meaning, type and destination of every column.
-    value_type_labels = VALUE_TYPE_LABELS.get(lang, VALUE_TYPE_LABELS[LANG_DEFAULT])
-    yes, no = YES_NO.get(lang, YES_NO[LANG_DEFAULT])
-    glos = wb.create_sheet(META_SHEET)
-    glos.append(GLOSSARY_HEADERS.get(lang, GLOSSARY_HEADERS[LANG_DEFAULT]))
-    for cell in glos[1]:
-        cell.font = Font(bold=True)
-    for s in specs:
-        glos.append([
-            s.label,
-            s.id,
-            s.db_target or "",
-            value_type_labels.get(s.value_type, s.value_type),
-            yes if s.required else no,
-            s.unit or "",
-            s.description or "",
-            _example_for(s),
-        ])
-    for i, w in enumerate([34, 24, 26, 10, 12, 10, 60, 16], start=1):
-        glos.column_dimensions[get_column_letter(i)].width = w
-    glos.freeze_panes = "A2"
+    _add_glossary_sheet(wb, specs, lang)
 
     _add_new_variables_sheet(wb, lang, units or [], domains or [])
 
@@ -1599,6 +1606,57 @@ def _build_template_xlsx(
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         filename,
     )
+
+
+def build_data_file(
+    specs: List[ColumnSpec],
+    rows: List[List[Any]],
+    fmt: str,
+    lang: str = LANG_DEFAULT,
+    info: Optional[List[Tuple[str, str]]] = None,
+) -> Tuple[bytes, str]:
+    """Data in the very layout of the upload template: one row per sample, a column per variable.
+
+    The first row holds the column names, the second (hidden in Excel) the technical ids, and the
+    data follows, so a downloaded file can be uploaded again as it is. ``info`` is optional
+    "what this export is" lines (kept off the data sheet and, in a CSV, after the last row as
+    comments). Returns (content, media_type)."""
+    if fmt == "csv":
+        import csv
+
+        buffer = io.StringIO()
+        writer = csv.writer(buffer)
+        writer.writerow([s.id for s in specs])
+        writer.writerow([f"# {s.label}" for s in specs])
+        for row in rows:
+            writer.writerow(row)
+        for key, value in info or []:
+            writer.writerow([f"# {key}: {value}"])
+        return buffer.getvalue().encode("utf-8-sig"), "text/csv"
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = TEMPLATE_SHEET
+    ws.append([s.label for s in specs])
+    ws.append([s.id for s in specs])
+    ws.row_dimensions[2].hidden = True
+    for cell in ws[1]:
+        cell.font = Font(bold=True)
+    for row in rows:
+        ws.append(row)
+    ws.freeze_panes = "A3"
+
+    _add_glossary_sheet(wb, specs, lang)
+    if info:
+        sheet = wb.create_sheet(EXPORT_INFO_SHEET.get(lang, EXPORT_INFO_SHEET[LANG_DEFAULT]))
+        for key, value in info:
+            sheet.append([key, value])
+        sheet.column_dimensions["A"].width = 30
+        sheet.column_dimensions["B"].width = 60
+
+    buffer = io.BytesIO()
+    wb.save(buffer)
+    return buffer.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
 def _build_template_csv(specs: List[ColumnSpec], include_examples: bool, lang: str = LANG_DEFAULT) -> Tuple[bytes, str, str]:

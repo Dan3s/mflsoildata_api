@@ -16,6 +16,7 @@ from typing import Optional
 import requests
 
 from services import chat_tools
+from services.chat_guide import SYSTEM_INSTRUCTION
 
 GEMINI_API_KEY = os.environ.get("GOOGLE_API_KEY")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
@@ -23,16 +24,7 @@ GEMINI_URL = (
     f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
 )
 
-SYSTEM_INSTRUCTION = (
-    "You are the MFL Soil Data assistant, embedded in a soil and greenhouse-gas "
-    "research data platform. Answer questions about the data ONLY by calling the "
-    "tools provided — never invent numbers or datasets. The tools only ever see "
-    "clearly-labelled TEST/demo datasets, never the platform's real research "
-    "data — if asked, say the assistant currently only has test data to answer "
-    "from. If a tool returns no match or an error, say so plainly instead of "
-    "guessing. Keep answers short and concrete (a sentence or two plus the key "
-    "figures). Reply in the same language the user wrote in."
-)
+# What the assistant is and knows about the platform lives in services/chat_guide.py.
 
 MAX_TOOL_ROUNDS = 4
 REQUEST_TIMEOUT = 45

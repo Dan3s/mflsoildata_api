@@ -237,20 +237,20 @@ def _review(
         if sub.submitted_by_email:
             dataset = sub.project_name or sub.project_code or "tu dataset"
             if new_status == "APPROVED":
-                subject = "Tu dataset fue aprobado — Alliance Soil-GHG Database"
+                subject = "Tu dataset fue aprobado — Soil Health Data Hub"
                 body = (
                     f"Hola{(' ' + sub.submitted_by_name) if sub.submitted_by_name else ''},\n\n"
                     f"Tu dataset «{dataset}» fue **aprobado** y ya forma parte de la plataforma.\n"
                     f"{('Notas del revisor: ' + notes) if notes else ''}\n\n"
-                    f"— Alliance Soil-GHG Database"
+                    f"— Soil Health Data Hub"
                 )
             else:
-                subject = "Tu dataset fue rechazado — Alliance Soil-GHG Database"
+                subject = "Tu dataset fue rechazado — Soil Health Data Hub"
                 body = (
                     f"Hola{(' ' + sub.submitted_by_name) if sub.submitted_by_name else ''},\n\n"
                     f"Tu dataset «{dataset}» fue **rechazado** tras la revisión.\n"
                     f"{('Motivo: ' + notes) if notes else 'Contacta al equipo para más detalles.'}\n\n"
-                    f"— Alliance Soil-GHG Database"
+                    f"— Soil Health Data Hub"
                 )
             send_email(sub.submitted_by_email, subject, body)
 
