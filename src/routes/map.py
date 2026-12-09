@@ -8,7 +8,7 @@ from fastapi.responses import Response
 from sqlalchemy import func, nullslast, or_
 from sqlalchemy.orm import aliased
 
-from dependencies.auth import CurrentUser, get_current_user, get_optional_user
+from dependencies.auth import CurrentUser, get_current_user, require_download
 from dependencies.access import accessible_project_ids, narrow, project_ids_by_institution
 from mflsoildata_orm.database import SessionLocal
 from mflsoildata_orm.models import (
@@ -700,7 +700,7 @@ async def export_map_sites(
     admin_2: Optional[str] = Query(None),
     altitude_min: Optional[float] = Query(None),
     altitude_max: Optional[float] = Query(None),
-    user: Optional[CurrentUser] = Depends(get_optional_user),
+    user: CurrentUser = Depends(require_download),
     institution: Optional[str] = Query(None, description="Institution that owns the data (dataset data_source)"),
 ):
     """The sites currently shown on the map, as a downloadable file."""

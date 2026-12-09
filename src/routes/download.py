@@ -29,7 +29,7 @@ from mflsoildata_orm.models import (
     Unit,
     Variable,
 )
-from dependencies.auth import CurrentUser, get_current_user, get_optional_user, require_admin
+from dependencies.auth import CurrentUser, get_current_user, require_admin, require_download
 from dependencies.access import accessible_project_ids, narrow, project_ids_by_institution
 from schemas.download import DownloadEstimate, DownloadFacets, RecentDownload
 from services import etl
@@ -427,7 +427,7 @@ async def export(
     format: str = Query("xlsx"),
     include_metadata: bool = Query(False),
     lang: str = Query(etl.LANG_DEFAULT, description="Column-name language: 'en' (default) or 'es'."),
-    user: Optional[CurrentUser] = Depends(get_optional_user),
+    user: CurrentUser = Depends(require_download),
     institution: Optional[str] = Query(None, description="Institution that owns the data (dataset data_source)"),
 ):
     """Export the filtered data as an xlsx/csv file in the layout of the upload template
