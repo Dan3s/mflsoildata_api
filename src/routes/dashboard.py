@@ -5,7 +5,7 @@ from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
-from dependencies.auth import CurrentUser, get_current_user
+from dependencies.auth import CurrentUser, get_current_user, require_download
 from dependencies.access import accessible_project_ids, narrow, project_ids_by_institution
 from sqlalchemy import and_, exists, func, or_
 from sqlalchemy.orm import aliased
@@ -561,7 +561,7 @@ async def export_records(
     country: Optional[str] = Query(None),
     depth_from: Optional[float] = Query(None),
     depth_to: Optional[float] = Query(None),
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(require_download),
     institution: Optional[str] = Query(None, description="Institution that owns the data (dataset data_source)"),
 ):
     """The same records as `/dashboard/records`, streamed as a downloadable file instead of

@@ -9,7 +9,7 @@ from fastapi.responses import Response
 from sqlalchemy import DateTime, cast, func
 from sqlalchemy.orm import aliased
 
-from dependencies.auth import CurrentUser, get_current_user, get_optional_user
+from dependencies.auth import CurrentUser, get_current_user, require_download
 from dependencies.access import accessible_project_ids
 from mflsoildata_orm.database import SessionLocal
 from mflsoildata_orm.models import (
@@ -416,7 +416,7 @@ async def export_visualization_data(
     aggregation: str = Query("avg"),
     period: str = Query("month"),
     matrix: Optional[str] = Query(None),
-    user: Optional[CurrentUser] = Depends(get_optional_user),
+    user: CurrentUser = Depends(require_download),
 ):
     """The data behind a chart (`timeseries`, `by-site` or `correlation`) as a downloadable
     file.
