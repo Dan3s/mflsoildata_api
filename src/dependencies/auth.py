@@ -162,3 +162,6 @@ require_editor = require_roles("editor", "database_editor", "admin")
 # Extending the *catalog* (new variables and EAV attribute definitions): database editors, admins.
 require_database_editor = require_roles("database_editor", "admin")
 require_admin = require_roles("admin")
+# Taking data out of the platform (the export endpoints): same roles as uploading. Viewers browse,
+# map and chart what they may see, but cannot download it.
+require_download = require_roles("editor", "database_editor", "admin")

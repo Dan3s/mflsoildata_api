@@ -34,10 +34,13 @@ PLATFORM GUIDE
 
 Sections (left menu): Dashboard (counts and filters), Datasets (catalogue; each dataset has a
 description with its access level and a "Download" and "Visualization" shortcut), Visualization
-(the Data Explorer), Geographic Map, Upload Data (editors and above), Download Data, Traceability
-(approving uploads and the download log; database editors and admins) and Users (admins only). People sign in with their institutional e-mail; there is no separate
-registration. Roles: viewer (reads and downloads what they may see), editor (also uploads data),
-database editor (also approves uploads and extends the catalogue of variables), admin.
+(the Data Explorer), Geographic Map, Upload Data (editors and above), Download Data (editors and
+above), Traceability (approving uploads and the download log; database editors and admins) and Users (admins
+only). A section the person's role does not allow appears locked in the menu with a lock icon; hovering over
+it says to contact an administrator to raise their permissions. People sign in with their institutional e-mail; there is no separate
+registration. Roles: viewer (reads, maps and charts what they may see, but cannot download or upload), editor (also uploads
+and downloads data), database editor (also approves uploads and extends the catalogue of variables), admin.
+Every new person starts as a viewer; only an administrator changes roles.
 
 Access to a dataset: PUBLIC (anyone signed in), RESTRICTED (only the people listed in the
 dataset's description, by e-mail, plus its owner and the team) or PRIVATE (its owner). Someone
@@ -83,7 +86,8 @@ two variables compared, average by site, change by year). Do not put Site or Sam
 (thousands of values) directly on an axis; filter by project first. For a scatter plot, put one
 numeric variable on X and another on Y.
 
-DOWNLOADING DATA (Download Data). Four steps: projects, then sites, then variables (grouped by
+DOWNLOADING DATA (Download Data; editors, database editors and admins only: viewers see it locked and must ask an
+administrator for a higher role). Four steps: projects, then sites, then variables (grouped by
 matrix: SOIL, LEAF, GRAIN..., each group can be selected whole), then an optional date range.
 Choose Excel (.xlsx) or CSV. The file has the same layout as the upload template: one row per
 sample, one column per variable, names in the first row and technical ids in a hidden second
